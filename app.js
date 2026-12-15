@@ -980,6 +980,7 @@ if (btnExportPublicExcel) {
             "Módulo / Curso": d["MODULO-CURSO"] || d["PROGRAMA"] || "",
             "Docente": d["Docente"] || "",
             "Duración (hrs)": d["Duracion"] || d["Duración"] || 0,
+            "PRECIO SINFO": d["Precio Sinfo"] || 0,
             "Horario": d["Horario"] || "",
             "NRC": d["NRC"] || "",
             "Part. Objetivo": d["#Participantes Objetivo"] || 0,

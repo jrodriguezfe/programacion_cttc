@@ -29,6 +29,7 @@ const db = getFirestore(app);
 const auth = getAuth(app);
 const teachersColRef = collection(db, "docentes");
 const colRef = collection(db, "programaciones");
+const dashboardGoalsColRef = collection(db, "dashboardMetas");
 
 
 
@@ -42,6 +43,7 @@ let teacherNames = []; // Array of ["NOMBRE1", "NOMBRE2"]
 
 
 const CAMPOS_SUMATORIA = ["Part_Programa", "Part_Curso", "Part_Beca", "Part_Pago_Programa", "Part_Pago_Curso"];
+const CAMPOS_PARTICIPANTES_A_CERO = [...CAMPOS_SUMATORIA, "#Participantes Real Total"];
 
 const FERIADOS_2026 = ["2026-01-01", "2026-04-02", "2026-04-03", "2026-05-01", "2026-06-07", "2026-06-29", "2026-07-23", "2026-07-28", "2026-07-29", "2026-08-06", "2026-08-30", "2026-10-08", "2026-11-01", "2026-12-08", "2026-12-09", "2026-12-25"];
 
@@ -71,6 +73,7 @@ onAuthStateChanged(auth, (user) => {
 
 async function initializeAdminPanel() {
     listenForTeacherUpdates(); // Configura el listener de docentes
+    listenForDashboardGoals();
     loadAdminTable(); // Carga la tabla principal de cursos/programas
     initForm(); // Inicializa el formulario principal (ahora puede usar la lista de docentes)
     setupTeacherManagementEvents(); // Configura eventos para la nueva sección de docentes
@@ -1527,6 +1530,104 @@ window.actualizarHorarioCascada = async (moduloId, nombrePrograma) => {
 
 };
 
+async function obtenerModuloYModulosSiguientes(moduloId) {
+    const moduloSnapshot = await getDoc(doc(db, 'programaciones', moduloId));
+    if (!moduloSnapshot.exists()) throw new Error('No se encontró el módulo seleccionado.');
+
+    const moduloOrigen = moduloSnapshot.data();
+    const programa = moduloOrigen.PROGRAMA;
+    const ordenOrigen = parseInt(moduloOrigen['Modulo Orden'], 10);
+    if (moduloOrigen.TIPO !== 'MÓDULO' || !programa || !Number.isFinite(ordenOrigen)) {
+        throw new Error('El registro seleccionado no es un módulo válido de un programa.');
+    }
+
+    const modulosSnapshot = await getDocs(query(
+        colRef,
+        where('PROGRAMA', '==', programa),
+        where('TIPO', '==', 'MÓDULO')
+    ));
+    const modulosOrdenados = modulosSnapshot.docs
+        .map(moduloDoc => ({ id: moduloDoc.id, ...moduloDoc.data() }))
+        .sort((a, b) => (parseInt(a['Modulo Orden'], 10) || 0) - (parseInt(b['Modulo Orden'], 10) || 0));
+    const indiceOrigen = modulosOrdenados.findIndex(modulo => modulo.id === moduloId);
+    if (indiceOrigen < 0) throw new Error('El módulo seleccionado ya no pertenece al programa.');
+
+    return {
+        moduloOrigen,
+        programa,
+        ordenOrigen,
+        modulosObjetivo: modulosOrdenados.slice(indiceOrigen)
+    };
+}
+
+window.actualizarCampoModuloCascada = async (moduloId, campo) => {
+    const camposPermitidos = {
+        Docente: 'docentes',
+        'NRC Semilla': 'NRC Semilla',
+        NRC: 'NRC',
+        '#Participantes Objetivo': 'participantes objetivo'
+    };
+    const descripcion = camposPermitidos[campo];
+    if (!descripcion) {
+        console.error(`Campo no permitido para actualización en cascada: ${campo}`);
+        alert('No se puede actualizar ese campo en cascada.');
+        return;
+    }
+
+    try {
+        const { moduloOrigen, programa, ordenOrigen, modulosObjetivo } = await obtenerModuloYModulosSiguientes(moduloId);
+        const valorOrigen = moduloOrigen[campo];
+        if (valorOrigen === undefined || valorOrigen === null || String(valorOrigen).trim() === '') {
+            alert(`El campo ${campo} del módulo seleccionado está vacío. Complételo antes de aplicar la actualización.`);
+            return;
+        }
+
+        const pregunta = `¿Copiar ${campo} "${valorOrigen}" desde el módulo ${ordenOrigen} a ese módulo y los ${modulosObjetivo.length - 1} siguientes de "${programa}"?\n\nNo se modificarán módulos anteriores ni otros programas.`;
+        if (!confirm(pregunta)) return;
+
+        const batch = writeBatch(db);
+        modulosObjetivo.forEach(modulo => {
+            const actualizacion = {
+                [campo]: valorOrigen,
+                timestamp: new Date()
+            };
+            if (campo === 'Docente') {
+                actualizacion.Docente_DNI = Object.prototype.hasOwnProperty.call(moduloOrigen, 'Docente_DNI')
+                    ? moduloOrigen.Docente_DNI
+                    : String(valorOrigen).split(',').map(nombre => teacherNameDniMap[nombre.trim().toUpperCase()] || '').join(', ');
+            }
+            batch.set(doc(db, 'programaciones', modulo.id), actualizacion, { merge: true });
+        });
+
+        await batch.commit();
+        alert(`✅ ${descripcion} actualizado en ${modulosObjetivo.length} módulo(s), desde el módulo ${ordenOrigen}.`);
+    } catch (error) {
+        console.error(`Error al actualizar ${campo} en cascada:`, error);
+        alert(`❌ No se pudo actualizar ${campo} en cascada: ${error.message}`);
+    }
+};
+
+window.inicializarParticipantesCascada = async (moduloId) => {
+    try {
+        const { programa, ordenOrigen, modulosObjetivo } = await obtenerModuloYModulosSiguientes(moduloId);
+        const pregunta = `¿Poner a 0 los campos ${CAMPOS_SUMATORIA.join(', ')} del módulo ${ordenOrigen} y los ${modulosObjetivo.length - 1} siguientes de "${programa}"?\n\nTambién se pondrá a 0 el total de participantes. No se modificarán módulos anteriores ni otros programas.`;
+        if (!confirm(pregunta)) return;
+
+        const actualizacion = Object.fromEntries(CAMPOS_PARTICIPANTES_A_CERO.map(campo => [campo, 0]));
+        actualizacion.timestamp = new Date();
+        const batch = writeBatch(db);
+        modulosObjetivo.forEach(modulo => {
+            batch.set(doc(db, 'programaciones', modulo.id), actualizacion, { merge: true });
+        });
+
+        await batch.commit();
+        alert(`✅ Campos de participantes inicializados a 0 en ${modulosObjetivo.length} módulo(s), desde el módulo ${ordenOrigen}.`);
+    } catch (error) {
+        console.error('Error al inicializar participantes en cascada:', error);
+        alert(`❌ No se pudieron inicializar los campos de participantes: ${error.message}`);
+    }
+};
+
 
 
 // ============ FUNCIÓN AUXILIAR PARA CALCULAR FECHA DE FIN ============
@@ -1861,25 +1962,18 @@ let dashboardShowBeca = false; // Control de visibilidad de Beca
 let dashboardShowPago = false; // Control de visibilidad de Pago
 let dashboardShowIngresoPatrocinio = false; // Control de visibilidad de Ingreso Patrocinio
 let dashboardShowIngresoPago = false; // Control de visibilidad de Ingreso Pago
-let dashboardShowIng2021 = false; // Control de visibilidad ING PAG 2021
-let dashboardShowIng2022 = false; // Control de visibilidad ING PAG 2022
-let dashboardShowIng2023 = false; // Control de visibilidad ING PAG 2023
-let dashboardShowIng2024 = false; // Control de visibilidad ING PAG 2024
-let dashboardShowIng2025 = false; // Control de visibilidad ING PAG 2025
-let dashboardShowIngPatrocinio2021 = false; // Control de visibilidad ING PATROCINIO 2021
-let dashboardShowIngPatrocinio2022 = false; // Control de visibilidad ING PATROCINIO 2022
-let dashboardShowIngPatrocinio2023 = false; // Control de visibilidad ING PATROCINIO 2023
-let dashboardShowIngPatrocinio2024 = false; // Control de visibilidad ING PATROCINIO 2024
-let dashboardShowIngPatrocinio2025 = false; // Control de visibilidad ING PATROCINIO 2025
-let dashboardShowTotalHis2021 = false; // Control de visibilidad TOTAL HIS 2021
-let dashboardShowTotalHis2022 = false; // Control de visibilidad TOTAL HIS 2022
-let dashboardShowTotalHis2023 = false; // Control de visibilidad TOTAL HIS 2023
-let dashboardShowTotalHis2024 = false; // Control de visibilidad TOTAL HIS 2024
-let dashboardShowTotalHis2025 = false; // Control de visibilidad TOTAL HIS 2025
+const dashboardHistoricalSeriesVisibility = {
+    pago: new Set(),
+    patrocinio: new Set(),
+    total: new Set()
+};
 let dashboardHideGoals = false; // Control de visibilidad de Metas y %
 let dashboardShowAllNRCs = false; // Estado para mostrar todos los NRCs en la tabla detallada
 let dashboardSelectedYear = new Date().getFullYear().toString(); // Año seleccionado por defecto
 let dashboardSelectedMonth = 'all'; // Mes seleccionado por defecto
+let dashboardArchivedYears = new Set();
+let dashboardCompareYears = new Set();
+let dashboardArchiveStateInitialized = false;
 
 const MESES = {
     "01": "Enero", "02": "Febrero", "03": "Marzo", "04": "Abril",
@@ -1887,7 +1981,7 @@ const MESES = {
     "09": "Septiembre", "10": "Octubre", "11": "Noviembre", "12": "Diciembre"
 };
 const ORDERED_MONTH_KEYS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"];
-const METAS_MENSUALES = {
+const METAS_MENSUALES_2026 = {
     "01": { students: 150, income: 60834 },
     "02": { students: 180, income: 133837 },
     "03": { students: 250, income: 133837 },
@@ -1901,6 +1995,90 @@ const METAS_MENSUALES = {
     "11": { students: 200, income: 133837 },
     "12": { students: 180, income: 60834 }
 };
+let dashboardGoalsByYear = {};
+
+function getMonthlyGoals(year) {
+    const savedGoals = dashboardGoalsByYear[year];
+    const defaults = Number(year) <= 2026 ? METAS_MENSUALES_2026 : {};
+    const goals = {};
+
+    ORDERED_MONTH_KEYS.forEach(monthKey => {
+        const monthGoals = savedGoals?.[monthKey] || defaults[monthKey] || {};
+        const hasCategoryGoals = [
+            "studentsPatrocinio",
+            "studentsPagantes",
+            "incomePatrocinio",
+            "incomePagantes"
+        ].some(key => monthGoals[key] !== undefined);
+        const legacyStudents = Number(monthGoals.students) || 0;
+        const legacyIncome = Number(monthGoals.income) || 0;
+        const studentsPagantes = hasCategoryGoals
+            ? Number(monthGoals.studentsPagantes) || 0
+            : Math.round(legacyStudents * 0.08);
+        const incomePagantes = hasCategoryGoals
+            ? Number(monthGoals.incomePagantes) || 0
+            : Math.round(legacyIncome * 0.2 * 100) / 100;
+        const studentsPatrocinio = hasCategoryGoals
+            ? Number(monthGoals.studentsPatrocinio) || 0
+            : legacyStudents - studentsPagantes;
+        const incomePatrocinio = hasCategoryGoals
+            ? Number(monthGoals.incomePatrocinio) || 0
+            : legacyIncome - incomePagantes;
+
+        goals[monthKey] = {
+            studentsPatrocinio,
+            studentsPagantes,
+            students: studentsPatrocinio + studentsPagantes,
+            incomePatrocinio,
+            incomePagantes,
+            income: incomePatrocinio + incomePagantes
+        };
+    });
+
+    return goals;
+}
+
+function listenForDashboardGoals() {
+    onSnapshot(dashboardGoalsColRef, snapshot => {
+        const previousArchivedYears = dashboardArchivedYears;
+        dashboardGoalsByYear = {};
+        dashboardArchivedYears = new Set();
+        snapshot.docs.forEach(goalDoc => {
+            const data = goalDoc.data();
+            if (data.months && typeof data.months === 'object') {
+                dashboardGoalsByYear[goalDoc.id] = data.months;
+            }
+            if (data.archived === true) dashboardArchivedYears.add(goalDoc.id);
+        });
+
+        if (!dashboardArchiveStateInitialized) {
+            dashboardCompareYears = new Set(dashboardArchivedYears);
+            dashboardArchiveStateInitialized = true;
+        } else {
+            dashboardArchivedYears.forEach(year => {
+                if (!previousArchivedYears.has(year)) dashboardCompareYears.add(year);
+            });
+            previousArchivedYears.forEach(year => {
+                if (!dashboardArchivedYears.has(year)) dashboardCompareYears.delete(year);
+            });
+        }
+        Object.values(dashboardHistoricalSeriesVisibility).forEach(years => {
+            years.forEach(year => {
+                if (!dashboardArchivedYears.has(year) && !MANUAL_HISTORICAL_YEARS.has(year)) years.delete(year);
+            });
+        });
+        if (window.lastDashboardDocs.length > 0) {
+            renderDashboard(window.lastDashboardDocs);
+        }
+    }, error => {
+        console.error("Error al cargar las metas del dashboard:", error);
+        if (error.code === 'permission-denied') {
+            alert("Firestore rechazó la lectura de dashboardMetas. Publique las reglas actualizadas de firestore.rules en el proyecto programacion-cttc y vuelva a cargar la página.");
+        } else {
+            alert(`No se pudieron cargar las metas del dashboard (${error.code || error.message}). Verifique su conexión e inténtelo de nuevo.`);
+        }
+    });
+}
 
 const HISTORICO_INGRESOS = {
     "2021": { "01": 18700, "02": 16655, "03": 17280, "04": 14110, "05": 29150, "06": 16460, "07": 27210, "08": 20020, "09": 26420, "10": 23838, "11": 24020, "12": 15165 },
@@ -1918,6 +2096,44 @@ const HISTORICO_INGRESOS_PATROCINIO = {
     "2025": { "01": 60660, "02": 60421, "03": 76014, "04": 103000, "05": 124522, "06": 96336, "07": 112051, "08": 91359, "09": 106142, "10": 119376, "11": 103923, "12": 46292 }
 };
 
+const MANUAL_HISTORICAL_YEARS = new Set(Object.keys(HISTORICO_INGRESOS));
+
+function getDashboardHistoricalIncomeSeries(year) {
+    if (HISTORICO_INGRESOS[year] && HISTORICO_INGRESOS_PATROCINIO[year]) {
+        return {
+            pago: HISTORICO_INGRESOS[year],
+            patrocinio: HISTORICO_INGRESOS_PATROCINIO[year],
+            total: Object.fromEntries(ORDERED_MONTH_KEYS.map(month => [
+                month,
+                HISTORICO_INGRESOS[year][month] + HISTORICO_INGRESOS_PATROCINIO[year][month]
+            ]))
+        };
+    }
+
+    const report = getDashboardYearComparison(window.lastDashboardDocs, year);
+    return {
+        pago: Object.fromEntries(ORDERED_MONTH_KEYS.map(month => [month, report[month].ingresoPago])),
+        patrocinio: Object.fromEntries(ORDERED_MONTH_KEYS.map(month => [month, report[month].ingresoPatrocinio])),
+        total: Object.fromEntries(ORDERED_MONTH_KEYS.map(month => [month, report[month].income]))
+    };
+}
+
+function getArchivedDashboardYearsWithData(docs) {
+    const availableYears = new Set(docs
+        .map(item => (item['Fecha de inicio'] || '').split('-')[0])
+        .filter(year => /^\d{4}$/.test(year)));
+    return [...dashboardArchivedYears]
+        .filter(year => availableYears.has(year))
+        .sort((a, b) => Number(a) - Number(b));
+}
+
+function getDashboardHistoricalYearsWithData(docs) {
+    return [...new Set([
+        ...MANUAL_HISTORICAL_YEARS,
+        ...getArchivedDashboardYearsWithData(docs)
+    ])].sort((a, b) => Number(a) - Number(b));
+}
+
 function createMonthlyStructure() {
     const structure = {};
     for (const monthKey in MESES) {
@@ -1925,6 +2141,72 @@ function createMonthlyStructure() {
     }
     structure.total = { students: 0, income: 0, hours: 0, nrcCount: 0, beca: 0, pago: 0, patrocinio: 0, ingresoPatrocinio: 0, ingresoPago: 0 };
     return structure;
+}
+
+function getDashboardYearComparison(docs, year) {
+    const report = createMonthlyStructure();
+
+    docs.forEach(doc => {
+        const startDate = doc['Fecha de inicio'] || '';
+        if (!startDate.startsWith(`${year}-`)) return;
+
+        const month = startDate.split('-')[1];
+        if (!MESES[month] || (dashboardSelectedMonth !== 'all' && month !== dashboardSelectedMonth)) return;
+
+        const company = doc.EMPRESA || 'Sin Empresa';
+        if (!dashboardSelectedCompanies.includes(company)) return;
+
+        const students = parseInt(doc['#Participantes Real Total'] || 0, 10);
+        const priceSinfo = parseFloat(doc['Precio Sinfo'] || 0);
+        const duration = parseInt(doc.Duracion || doc['Duración'] || 0, 10);
+        const beca = parseInt(doc.Part_Beca || 0, 10);
+        const pagoPrograma = parseInt(doc.Part_Pago_Programa || 0, 10);
+        const pagoCurso = parseInt(doc.Part_Pago_Curso || 0, 10);
+        const pago = pagoPrograma + pagoCurso;
+        const price20desc = parseFloat(doc['Precio Sinfo - 20% Desc.'] || priceSinfo * 0.8);
+        const price25desc = parseFloat(doc['Precio Sinfo - 25% Desc.'] || priceSinfo * 0.75);
+        const getPrice = option => option === '20_desc' ? price20desc : option === '25_desc' ? price25desc : priceSinfo;
+        const ingresoPago = pagoPrograma * getPrice(doc.Part_Pago_Programa_Price_Option || 'sinfo')
+            + pagoCurso * getPrice(doc.Part_Pago_Curso_Price_Option || 'sinfo');
+        const patrocinio = students - beca - pago;
+        const ingresoPatrocinio = patrocinio * priceSinfo;
+        const values = {
+            students,
+            income: ingresoPatrocinio + ingresoPago,
+            hours: students * duration,
+            nrcCount: doc.NRC ? 1 : 0,
+            beca,
+            pago,
+            patrocinio,
+            ingresoPatrocinio,
+            ingresoPago
+        };
+
+        if (dashboardGeneralMode === 'adjusted') {
+            const state = dashboardCardState[company] || {};
+            if (state.noSumStudents || state.noSumNRC) {
+                values.students = 0;
+                values.hours = 0;
+                values.beca = 0;
+                values.pago = 0;
+                values.patrocinio = 0;
+            }
+            if (state.noSumNRC) values.nrcCount = 0;
+            if (state.incomeDeduction > 0) {
+                const factor = (100 - state.incomeDeduction) / 100;
+                values.income *= factor;
+                values.ingresoPatrocinio *= factor;
+                values.ingresoPago *= factor;
+            }
+        }
+
+        Object.keys(values).forEach(key => {
+            report[month][key] += values[key];
+            report.total[key] += values[key];
+        });
+    });
+
+    return report;
 }
 
 function renderDashboard(docs) {
@@ -1941,7 +2223,7 @@ function renderDashboard(docs) {
     const allYears = [...new Set(docs.map(d => {
         if (!d['Fecha de inicio']) return null;
         return d['Fecha de inicio'].split('-')[0];
-    }).filter(Boolean))].sort().reverse();
+    }).filter(year => /^\d{4}$/.test(year)))].sort().reverse();
 
     // Asegurar que el año seleccionado sea válido o por defecto el más reciente
     if (allYears.length > 0 && !allYears.includes(dashboardSelectedYear)) {
@@ -1970,9 +2252,31 @@ function renderDashboard(docs) {
             `<option value="${m}" ${m === dashboardSelectedMonth ? 'selected' : ''}>${m === 'all' ? 'Todos los meses' : MESES[m]}</option>`
         ).join('');
 
-        const yearOptions = allYears.length > 0 
-            ? allYears.map(y => `<option value="${y}" ${y === dashboardSelectedYear ? 'selected' : ''}>${y}</option>`).join('')
-            : `<option value="${dashboardSelectedYear}">${dashboardSelectedYear}</option>`;
+        const selectableYears = new Set([
+            ...allYears,
+            ...Object.keys(dashboardGoalsByYear),
+            "2026",
+            "2027",
+            new Date().getFullYear().toString(),
+            (new Date().getFullYear() + 1).toString(),
+            (Number(dashboardSelectedYear) + 1).toString()
+        ]);
+        const yearOptions = [...selectableYears]
+            .sort((a, b) => Number(b) - Number(a))
+            .map(y => `<option value="${y}" ${y === dashboardSelectedYear ? 'selected' : ''}>${y}</option>`)
+            .join('');
+        const monthlyGoals = getMonthlyGoals(dashboardSelectedYear);
+        const archivedYearOptions = allYears.filter(year => dashboardArchivedYears.has(year));
+        const isSelectedYearArchived = dashboardArchivedYears.has(dashboardSelectedYear);
+        const archiveButtonDisabled = !allYears.includes(dashboardSelectedYear);
+        const comparisonOptions = archivedYearOptions
+            .filter(year => year !== dashboardSelectedYear)
+            .map(year => `
+                <label style="display:inline-flex; align-items:center; gap:5px; padding:4px 8px; border:1px solid #cbd5e1; border-radius:14px; background:white; cursor:pointer;">
+                    <input type="checkbox" ${dashboardCompareYears.has(year) ? 'checked' : ''} onchange="toggleDashboardCompareYear('${year}', this.checked)">
+                    ${year}
+                </label>
+            `).join('');
 
         controlsContainer.innerHTML = `
             <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; margin-bottom:15px; border-bottom:1px solid #e2e8f0; padding-bottom:10px; gap:10px;">
@@ -1992,6 +2296,44 @@ function renderDashboard(docs) {
                     <button onclick="setAllDashboardCompanies(false)" style="font-size:0.75rem; color:#64748b; background:none; border:none; cursor:pointer; text-decoration:underline;">Ninguna</button>
                 </div>
             </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:15px;">
+                <strong style="font-size:0.85rem; color:#334155;">Estado del año ${dashboardSelectedYear}:</strong>
+                <button type="button" onclick="toggleDashboardYearArchive('${dashboardSelectedYear}', ${!isSelectedYearArchived})" ${archiveButtonDisabled ? 'disabled' : ''} style="padding:7px 12px; color:white; background:${isSelectedYearArchived ? '#0ea5e9' : '#64748b'}; border:0; border-radius:6px; cursor:${archiveButtonDisabled ? 'not-allowed' : 'pointer'}; opacity:${archiveButtonDisabled ? '0.55' : '1'};">
+                    ${isSelectedYearArchived ? '↩ Reactivar año' : 'Archivar año'}
+                </button>
+                <span style="font-size:0.78rem; color:#64748b;">${isSelectedYearArchived ? 'Histórico; los datos se conservan y siguen visibles.' : 'Activo; archivar no borra ni mueve registros.'}</span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:15px; padding:10px; background:white; border:1px solid #cbd5e1; border-radius:8px;">
+                <strong style="font-size:0.85rem; color:#334155;">Comparar con años históricos:</strong>
+                ${comparisonOptions || '<span style="font-size:0.8rem; color:#64748b;">Aún no hay años archivados con registros.</span>'}
+                <span style="font-size:0.75rem; color:#64748b;">Selecciona los años y genera los gráficos para comparar sus datos mensuales.</span>
+            </div>
+            <details style="margin-bottom:15px; padding:12px; background:white; border:1px solid #93c5fd; border-radius:8px;">
+                <summary style="cursor:pointer; font-weight:700; color:#1d4ed8;">✏️ Administrar metas anuales</summary>
+                <label style="display:flex; align-items:center; gap:8px; margin-top:12px; font-weight:600; color:#334155;">
+                    Año de las metas:
+                    <select onchange="changeDashboardYear(this.value)" style="padding:6px 10px; border:1px solid #cbd5e1; border-radius:6px; font-weight:600;">
+                        ${yearOptions}
+                    </select>
+                </label>
+                <form onsubmit="saveDashboardGoals(event, '${dashboardSelectedYear}')">
+                    <p style="font-size:0.8rem; color:#64748b;">El total de alumnos e ingresos se calculará como Patrocinio + Pagantes. Las Becas se mantienen aparte.</p>
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; margin-top:12px;">
+                        ${ORDERED_MONTH_KEYS.map(monthKey => `
+                            <div style="padding:8px; border:1px solid #e2e8f0; border-radius:6px; font-size:0.75rem;">
+                                <strong style="display:block; margin-bottom:6px;">${MESES[monthKey]}</strong>
+                                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                                    <label>Alumnos Patrocinio <input type="number" min="0" step="1" name="studentsPatrocinio-${monthKey}" value="${monthlyGoals[monthKey].studentsPatrocinio}" required style="width:100%; box-sizing:border-box;"></label>
+                                    <label>Alumnos Pagantes <input type="number" min="0" step="1" name="studentsPagantes-${monthKey}" value="${monthlyGoals[monthKey].studentsPagantes}" required style="width:100%; box-sizing:border-box;"></label>
+                                    <label>Ingresos Patrocinio <input type="number" min="0" step="0.01" name="incomePatrocinio-${monthKey}" value="${monthlyGoals[monthKey].incomePatrocinio}" required style="width:100%; box-sizing:border-box;"></label>
+                                    <label>Ingresos Pagantes <input type="number" min="0" step="0.01" name="incomePagantes-${monthKey}" value="${monthlyGoals[monthKey].incomePagantes}" required style="width:100%; box-sizing:border-box;"></label>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                    <button type="submit" style="width:100%; margin-top:12px; padding:9px; background:#10b981; color:white; border:none; border-radius:6px; cursor:pointer; font-weight:600;">Guardar metas ${dashboardSelectedYear}</button>
+                </form>
+            </details>
             <div style="display:flex; flex-wrap:wrap; gap:8px;">${checkboxesHTML}</div>
         `;
     }
@@ -2181,6 +2523,73 @@ window.changeDashboardYear = (year) => {
     renderDashboard(window.lastDashboardDocs);
 };
 
+window.toggleDashboardYearArchive = async (year, archived) => {
+    const action = archived ? 'archivar' : 'reactivar';
+    const message = archived
+        ? `¿Archivar ${year}? Sus datos se conservarán y seguirán disponibles para consultas y comparaciones.`
+        : `¿Reactivar ${year}? Dejará de clasificarse como histórico.`;
+    if (!confirm(message)) return;
+
+    try {
+        await setDoc(doc(db, 'dashboardMetas', year), {
+            archived,
+            archiveUpdatedAt: new Date()
+        }, { merge: true });
+    } catch (error) {
+        console.error(`Error al ${action} el año ${year}:`, error);
+        alert(`No se pudo ${action} el año ${year}. ${error.message}`);
+    }
+};
+
+window.toggleDashboardCompareYear = (year, checked) => {
+    if (checked) dashboardCompareYears.add(year);
+    else dashboardCompareYears.delete(year);
+    renderDashboard(window.lastDashboardDocs);
+};
+
+window.saveDashboardGoals = async (event, year) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const monthlyGoals = {};
+
+    for (const monthKey of ORDERED_MONTH_KEYS) {
+        const studentsPatrocinio = Number(formData.get(`studentsPatrocinio-${monthKey}`));
+        const studentsPagantes = Number(formData.get(`studentsPagantes-${monthKey}`));
+        const incomePatrocinio = Number(formData.get(`incomePatrocinio-${monthKey}`));
+        const incomePagantes = Number(formData.get(`incomePagantes-${monthKey}`));
+        if (!Number.isFinite(studentsPatrocinio) || studentsPatrocinio < 0 || !Number.isInteger(studentsPatrocinio) ||
+            !Number.isFinite(studentsPagantes) || studentsPagantes < 0 || !Number.isInteger(studentsPagantes) ||
+            !Number.isFinite(incomePatrocinio) || incomePatrocinio < 0 ||
+            !Number.isFinite(incomePagantes) || incomePagantes < 0) {
+            alert(`Revise las metas de ${MESES[monthKey]}. Los valores deben ser números positivos o cero.`);
+            return;
+        }
+        monthlyGoals[monthKey] = {
+            studentsPatrocinio,
+            studentsPagantes,
+            incomePatrocinio,
+            incomePagantes
+        };
+    }
+
+    try {
+        await setDoc(doc(db, "dashboardMetas", year), {
+            months: monthlyGoals,
+            updatedAt: new Date()
+        });
+        dashboardGoalsByYear[year] = monthlyGoals;
+        renderDashboard(window.lastDashboardDocs);
+        alert(`Las metas de ${year} se guardaron correctamente.`);
+    } catch (error) {
+        console.error(`Error al guardar las metas de ${year}:`, error);
+        if (error.code === 'permission-denied') {
+            alert("Firestore rechazó el guardado de dashboardMetas. Publique las reglas actualizadas de firestore.rules en el proyecto programacion-cttc y vuelva a intentarlo.");
+        } else {
+            alert(`No se pudieron guardar las metas de ${year} (${error.code || error.message}). Verifique su conexión e inténtelo de nuevo.`);
+        }
+    }
+};
+
 window.changeDashboardMonth = (month) => {
     dashboardSelectedMonth = month;
     renderDashboard(window.lastDashboardDocs);
@@ -2248,23 +2657,16 @@ window.toggleDashboardGoals = () => {
     renderDashboard(window.lastDashboardDocs);
 };
 
-window.toggleDashboardIng2021 = () => { dashboardShowIng2021 = !dashboardShowIng2021; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIng2022 = () => { dashboardShowIng2022 = !dashboardShowIng2022; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIng2023 = () => { dashboardShowIng2023 = !dashboardShowIng2023; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIng2024 = () => { dashboardShowIng2024 = !dashboardShowIng2024; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIng2025 = () => { dashboardShowIng2025 = !dashboardShowIng2025; renderDashboard(window.lastDashboardDocs); };
-
-window.toggleDashboardIngPatrocinio2021 = () => { dashboardShowIngPatrocinio2021 = !dashboardShowIngPatrocinio2021; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIngPatrocinio2022 = () => { dashboardShowIngPatrocinio2022 = !dashboardShowIngPatrocinio2022; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIngPatrocinio2023 = () => { dashboardShowIngPatrocinio2023 = !dashboardShowIngPatrocinio2023; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIngPatrocinio2024 = () => { dashboardShowIngPatrocinio2024 = !dashboardShowIngPatrocinio2024; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardIngPatrocinio2025 = () => { dashboardShowIngPatrocinio2025 = !dashboardShowIngPatrocinio2025; renderDashboard(window.lastDashboardDocs); };
-
-window.toggleDashboardTotalHis2021 = () => { dashboardShowTotalHis2021 = !dashboardShowTotalHis2021; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardTotalHis2022 = () => { dashboardShowTotalHis2022 = !dashboardShowTotalHis2022; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardTotalHis2023 = () => { dashboardShowTotalHis2023 = !dashboardShowTotalHis2023; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardTotalHis2024 = () => { dashboardShowTotalHis2024 = !dashboardShowTotalHis2024; renderDashboard(window.lastDashboardDocs); };
-window.toggleDashboardTotalHis2025 = () => { dashboardShowTotalHis2025 = !dashboardShowTotalHis2025; renderDashboard(window.lastDashboardDocs); };
+window.toggleDashboardHistoricalSeries = (metric, year, checked) => {
+    const years = dashboardHistoricalSeriesVisibility[metric];
+    if (!years) {
+        console.error(`Métrica histórica no reconocida: ${metric}`);
+        return;
+    }
+    if (checked) years.add(year);
+    else years.delete(year);
+    renderDashboard(window.lastDashboardDocs);
+};
 
 window.toggleShowAllNRCs = () => {
     dashboardShowAllNRCs = !dashboardShowAllNRCs;
@@ -2303,17 +2705,32 @@ window.generateDynamicCharts = () => {
     const generalData = window.lastDashboardReports?.general;
     if (!generalData) return;
 
+    const monthlyGoals = getMonthlyGoals(dashboardSelectedYear);
     const labels = ORDERED_MONTH_KEYS.map(k => MESES[k]);
     const chartsToCreate = [];
+    const comparisonReports = [...dashboardCompareYears]
+        .filter(year => dashboardArchivedYears.has(year) && year !== dashboardSelectedYear)
+        .sort((a, b) => Number(a) - Number(b))
+        .map(year => ({ year, data: getDashboardYearComparison(window.lastDashboardDocs, year) }));
+    const comparisonColors = ['#64748b', '#a855f7', '#f97316', '#14b8a6', '#e11d48', '#0891b2'];
     
     // Gráfico 1: Alumnos y Metas (si no están ocultos)
     if (!dashboardHideGoals) {
         chartsToCreate.push({
             id: 'chartDynStudents',
-            title: 'Tendencia de Alumnos vs Meta',
+            title: 'Tendencia y comparación histórica de alumnos vs Meta',
             datasets: [
-                { label: 'Alumnos Reales', data: ORDERED_MONTH_KEYS.map(k => generalData[k].students), borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.1)', fill: true, tension: 0.4, pointRadius: 3 },
-                { label: 'Meta Alumnos', data: ORDERED_MONTH_KEYS.map(k => METAS_MENSUALES[k].students), borderColor: '#94a3b8', borderDash: [5, 5], fill: false, tension: 0, pointRadius: 0 }
+                { label: `Alumnos ${dashboardSelectedYear}`, data: ORDERED_MONTH_KEYS.map(k => generalData[k].patrocinio + generalData[k].pago), borderColor: '#10b981', backgroundColor: 'rgba(16, 185, 129, 0.1)', fill: true, tension: 0.4, pointRadius: 3 },
+                ...comparisonReports.map((item, index) => ({
+                    label: `Alumnos ${item.year} (histórico)`,
+                    data: ORDERED_MONTH_KEYS.map(k => item.data[k].patrocinio + item.data[k].pago),
+                    borderColor: comparisonColors[index % comparisonColors.length],
+                    borderDash: [4, 3],
+                    fill: false,
+                    tension: 0.2,
+                    pointRadius: 2
+                })),
+                { label: 'Meta Alumnos', data: ORDERED_MONTH_KEYS.map(k => monthlyGoals[k].students), borderColor: '#94a3b8', borderDash: [5, 5], fill: false, tension: 0, pointRadius: 0 }
             ]
         });
     }
@@ -2321,10 +2738,19 @@ window.generateDynamicCharts = () => {
     // Gráfico 2: Ingresos Generales vs Meta
     chartsToCreate.push({
         id: 'chartDynIncome',
-        title: 'Tendencia de Ingresos vs Meta',
+        title: 'Tendencia y comparación histórica de ingresos vs Meta',
         datasets: [
-            { label: 'Ingresos Reales', data: ORDERED_MONTH_KEYS.map(k => generalData[k].income), borderColor: '#0ea5e9', backgroundColor: 'rgba(14, 165, 233, 0.1)', fill: true, tension: 0.4, pointRadius: 3 },
-            ...(!dashboardHideGoals ? [{ label: 'Meta Ingresos', data: ORDERED_MONTH_KEYS.map(k => METAS_MENSUALES[k].income), borderColor: '#94a3b8', borderDash: [5, 5], fill: false, tension: 0, pointRadius: 0 }] : [])
+            { label: `Ingresos ${dashboardSelectedYear}`, data: ORDERED_MONTH_KEYS.map(k => generalData[k].income), borderColor: '#0ea5e9', backgroundColor: 'rgba(14, 165, 233, 0.1)', fill: true, tension: 0.4, pointRadius: 3 },
+            ...comparisonReports.map((item, index) => ({
+                label: `Ingresos ${item.year} (histórico)`,
+                data: ORDERED_MONTH_KEYS.map(k => item.data[k].income),
+                borderColor: comparisonColors[index % comparisonColors.length],
+                borderDash: [4, 3],
+                fill: false,
+                tension: 0.2,
+                pointRadius: 2
+            })),
+            ...(!dashboardHideGoals ? [{ label: 'Meta Ingresos', data: ORDERED_MONTH_KEYS.map(k => monthlyGoals[k].income), borderColor: '#94a3b8', borderDash: [5, 5], fill: false, tension: 0, pointRadius: 0 }] : [])
         ]
     });
 
@@ -2335,6 +2761,24 @@ window.generateDynamicCharts = () => {
     if (dashboardShowPatrocinio) extraMetricsDatasets.push({ label: 'Patrocinio', data: ORDERED_MONTH_KEYS.map(k => generalData[k].patrocinio), borderColor: '#ec4899', backgroundColor: 'rgba(225, 29, 72, 0.1)', fill: true, tension: 0.4, pointRadius: 3 });
     if (dashboardShowBeca) extraMetricsDatasets.push({ label: 'Beca', data: ORDERED_MONTH_KEYS.map(k => generalData[k].beca), borderColor: '#14b8a6', backgroundColor: 'rgba(20, 184, 166, 0.1)', fill: true, tension: 0.4, pointRadius: 3 });
     if (dashboardShowPago) extraMetricsDatasets.push({ label: 'Pago', data: ORDERED_MONTH_KEYS.map(k => generalData[k].pago), borderColor: '#f43f5e', backgroundColor: 'rgba(244, 63, 94, 0.1)', fill: true, tension: 0.4, pointRadius: 3 });
+
+    comparisonReports.forEach((item, index) => {
+        const color = comparisonColors[index % comparisonColors.length];
+        const historicalMetric = (label, metric) => ({
+            label: `${label} ${item.year} (histórico)`,
+            data: ORDERED_MONTH_KEYS.map(k => item.data[k][metric]),
+            borderColor: color,
+            borderDash: [4, 3],
+            fill: false,
+            tension: 0.2,
+            pointRadius: 2
+        });
+        if (dashboardShowHours) extraMetricsDatasets.push(historicalMetric('Horas-Alumno', 'hours'));
+        if (dashboardShowNRC) extraMetricsDatasets.push(historicalMetric('Cant. NRC', 'nrcCount'));
+        if (dashboardShowPatrocinio) extraMetricsDatasets.push(historicalMetric('Patrocinio', 'patrocinio'));
+        if (dashboardShowBeca) extraMetricsDatasets.push(historicalMetric('Beca', 'beca'));
+        if (dashboardShowPago) extraMetricsDatasets.push(historicalMetric('Pago', 'pago'));
+    });
     
     if (extraMetricsDatasets.length > 0) {
         chartsToCreate.push({
@@ -2348,44 +2792,56 @@ window.generateDynamicCharts = () => {
     const incomeDatasets = [];
     if (dashboardShowIngresoPatrocinio) incomeDatasets.push({ label: 'Ingreso Patrocinio', data: ORDERED_MONTH_KEYS.map(k => generalData[k].ingresoPatrocinio), borderColor: '#8b5cf6', backgroundColor: 'rgba(139, 92, 246, 0.1)', fill: true, tension: 0.4, pointRadius: 3 });
     if (dashboardShowIngresoPago) incomeDatasets.push({ label: 'Ingreso Pago', data: ORDERED_MONTH_KEYS.map(k => generalData[k].ingresoPago), borderColor: '#f43f5e', backgroundColor: 'rgba(244, 63, 94, 0.1)', fill: true, tension: 0.4, pointRadius: 3 });
-    
-    const historicoYears = [
-        { vis: dashboardShowIng2021, year: "2021", data: HISTORICO_INGRESOS, color: '#94a3b8' },
-        { vis: dashboardShowIng2022, year: "2022", data: HISTORICO_INGRESOS, color: '#64748b' },
-        { vis: dashboardShowIng2023, year: "2023", data: HISTORICO_INGRESOS, color: '#475569' },
-        { vis: dashboardShowIng2024, year: "2024", data: HISTORICO_INGRESOS, color: '#334155' },
-        { vis: dashboardShowIng2025, year: "2025", data: HISTORICO_INGRESOS, color: '#1e293b' },
-        { vis: dashboardShowIngPatrocinio2021, year: "2021", data: HISTORICO_INGRESOS_PATROCINIO, color: '#c084fc', label: 'Patr.' },
-        { vis: dashboardShowIngPatrocinio2022, year: "2022", data: HISTORICO_INGRESOS_PATROCINIO, color: '#a855f7', label: 'Patr.' },
-        { vis: dashboardShowIngPatrocinio2023, year: "2023", data: HISTORICO_INGRESOS_PATROCINIO, color: '#9333ea', label: 'Patr.' },
-        { vis: dashboardShowIngPatrocinio2024, year: "2024", data: HISTORICO_INGRESOS_PATROCINIO, color: '#7e22ce', label: 'Patr.' },
-        { vis: dashboardShowIngPatrocinio2025, year: "2025", data: HISTORICO_INGRESOS_PATROCINIO, color: '#6b21a8', label: 'Patr.' }
-    ];
-
-    historicoYears.forEach(h => {
-        if (h.vis) {
+    comparisonReports.forEach((item, index) => {
+        const color = comparisonColors[index % comparisonColors.length];
+        if (dashboardShowIngresoPatrocinio) {
             incomeDatasets.push({
-                label: `Ingreso ${h.label ? h.label + ' ' : ''}${h.year}`,
-                data: ORDERED_MONTH_KEYS.map(k => h.data[h.year][k]),
-                borderColor: h.color,
-                borderDash: [2, 2],
+                label: `Ingreso Patrocinio ${item.year} (histórico)`,
+                data: ORDERED_MONTH_KEYS.map(k => item.data[k].ingresoPatrocinio),
+                borderColor: color,
+                borderDash: [4, 3],
+                fill: false,
+                tension: 0.2,
+                pointRadius: 2
+            });
+        }
+        if (dashboardShowIngresoPago) {
+            incomeDatasets.push({
+                label: `Ingreso Pago ${item.year} (histórico)`,
+                data: ORDERED_MONTH_KEYS.map(k => item.data[k].ingresoPago),
+                borderColor: color,
+                borderDash: [2, 4],
                 fill: false,
                 tension: 0.2,
                 pointRadius: 2
             });
         }
     });
-
-    if (dashboardShowTotalHis2021) incomeDatasets.push({ label: 'Total Hist. 2021', data: ORDERED_MONTH_KEYS.map(k => HISTORICO_INGRESOS["2021"][k] + HISTORICO_INGRESOS_PATROCINIO["2021"][k]), borderColor: '#fbbf24', borderDash: [3, 3], fill: false, tension: 0.2, pointRadius: 2 });
-    if (dashboardShowTotalHis2022) incomeDatasets.push({ label: 'Total Hist. 2022', data: ORDERED_MONTH_KEYS.map(k => HISTORICO_INGRESOS["2022"][k] + HISTORICO_INGRESOS_PATROCINIO["2022"][k]), borderColor: '#f59e0b', borderDash: [3, 3], fill: false, tension: 0.2, pointRadius: 2 });
-    if (dashboardShowTotalHis2023) incomeDatasets.push({ label: 'Total Hist. 2023', data: ORDERED_MONTH_KEYS.map(k => HISTORICO_INGRESOS["2023"][k] + HISTORICO_INGRESOS_PATROCINIO["2023"][k]), borderColor: '#d97706', borderDash: [3, 3], fill: false, tension: 0.2, pointRadius: 2 });
-    if (dashboardShowTotalHis2024) incomeDatasets.push({ label: 'Total Hist. 2024', data: ORDERED_MONTH_KEYS.map(k => HISTORICO_INGRESOS["2024"][k] + HISTORICO_INGRESOS_PATROCINIO["2024"][k]), borderColor: '#b45309', borderDash: [3, 3], fill: false, tension: 0.2, pointRadius: 2 });
-    if (dashboardShowTotalHis2025) incomeDatasets.push({ label: 'Total Hist. 2025', data: ORDERED_MONTH_KEYS.map(k => HISTORICO_INGRESOS["2025"][k] + HISTORICO_INGRESOS_PATROCINIO["2025"][k]), borderColor: '#92400e', borderDash: [3, 3], fill: false, tension: 0.2, pointRadius: 2 });
+    const historicalYears = getDashboardHistoricalYearsWithData(window.lastDashboardDocs);
+    historicalYears.forEach((year, index) => {
+        const history = getDashboardHistoricalIncomeSeries(year);
+        const color = comparisonColors[index % comparisonColors.length];
+        const addHistoricalDataset = (metric, label, borderDash) => {
+            if (!dashboardHistoricalSeriesVisibility[metric].has(year)) return;
+            incomeDatasets.push({
+                label: `${label} ${year}`,
+                data: ORDERED_MONTH_KEYS.map(month => history[metric][month]),
+                borderColor: color,
+                borderDash,
+                fill: false,
+                tension: 0.2,
+                pointRadius: 2
+            });
+        };
+        addHistoricalDataset('pago', 'ING PAG.', [2, 2]);
+        addHistoricalDataset('patrocinio', 'ING PATROCINIO', [2, 2]);
+        addHistoricalDataset('total', 'TOTAL HIS', [3, 3]);
+    });
 
     if (incomeDatasets.length > 0) {
         // Añadir el ingreso real del año actual seleccionado como base comparativa
         incomeDatasets.unshift({
-            label: `Ingreso Real ${dashboardSelectedYear}`,
+            label: `Ingreso ${dashboardSelectedYear}`,
             data: ORDERED_MONTH_KEYS.map(k => generalData[k].income),
             borderColor: '#0ea5e9',
             backgroundColor: 'rgba(14, 165, 233, 0.1)',
@@ -2499,8 +2955,28 @@ function renderReportCard(title, data, companyKey = null) {
     // Clonar datos para no afectar el objeto original (importante para no dañar el Resumen General si se reusara)
     let displayData = JSON.parse(JSON.stringify(data));
     let controlsHTML = '';
+    const monthlyGoals = getMonthlyGoals(dashboardSelectedYear);
     let totalStudentsDisplay = `<strong>${displayData.total.students}</strong>`;
     const isGeneral = !companyKey;
+    const historicalYears = isGeneral ? getDashboardHistoricalYearsWithData(window.lastDashboardDocs) : [];
+    const historicalIncomeData = historicalYears.map(year => ({
+        year,
+        ...getDashboardHistoricalIncomeSeries(year)
+    }));
+    const historicalSeriesControlsHTML = [
+        { metric: 'pago', label: 'ING PAG.' },
+        { metric: 'patrocinio', label: 'ING PATROCINIO' },
+        { metric: 'total', label: 'TOTAL HIS' }
+    ].map(({ metric, label }) => `
+        <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:5px;">
+            ${historicalYears.map(year => `
+                <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
+                    <input type="checkbox" onchange="toggleDashboardHistoricalSeries('${metric}', '${year}', this.checked)" ${dashboardHistoricalSeriesVisibility[metric].has(year) ? 'checked' : ''}>
+                    ${label} ${year}
+                </label>
+            `).join('')}
+        </div>
+    `).join('');
 
     // Lógica específica si es una tarjeta de Empresa (tiene companyKey)
     if (companyKey) {
@@ -2590,56 +3066,9 @@ function renderReportCard(title, data, companyKey = null) {
                     <input type="checkbox" onchange="toggleDashboardGoals()" ${dashboardHideGoals ? 'checked' : ''}>
                     Ocultar Metas, % de avance y ALUMNOS
                 </label>
-                <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:10px; border-top:1px solid #e2e8f0; padding-top:10px;">
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIng2021()" ${dashboardShowIng2021 ? 'checked' : ''}> ING PAG. 2021
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIng2022()" ${dashboardShowIng2022 ? 'checked' : ''}> ING PAG. 2022
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIng2023()" ${dashboardShowIng2023 ? 'checked' : ''}> ING PAG. 2023
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIng2024()" ${dashboardShowIng2024 ? 'checked' : ''}> ING PAG. 2024
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIng2025()" ${dashboardShowIng2025 ? 'checked' : ''}> ING PAG. 2025
-                    </label>
-                </div>
-                <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:5px; padding-top:5px;">
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIngPatrocinio2021()" ${dashboardShowIngPatrocinio2021 ? 'checked' : ''}> ING PATROCINIO 2021
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIngPatrocinio2022()" ${dashboardShowIngPatrocinio2022 ? 'checked' : ''}> ING PATROCINIO 2022
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIngPatrocinio2023()" ${dashboardShowIngPatrocinio2023 ? 'checked' : ''}> ING PATROCINIO 2023
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIngPatrocinio2024()" ${dashboardShowIngPatrocinio2024 ? 'checked' : ''}> ING PATROCINIO 2024
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b;">
-                        <input type="checkbox" onchange="toggleDashboardIngPatrocinio2025()" ${dashboardShowIngPatrocinio2025 ? 'checked' : ''}> ING PATROCINIO 2025
-                    </label>
-                </div>
-                <div style="display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin-top:5px; padding-top:5px;">
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b; font-weight:bold;">
-                        <input type="checkbox" onchange="toggleDashboardTotalHis2021()" ${dashboardShowTotalHis2021 ? 'checked' : ''}> TOTAL HIS 2021
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b; font-weight:bold;">
-                        <input type="checkbox" onchange="toggleDashboardTotalHis2022()" ${dashboardShowTotalHis2022 ? 'checked' : ''}> TOTAL HIS 2022
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b; font-weight:bold;">
-                        <input type="checkbox" onchange="toggleDashboardTotalHis2023()" ${dashboardShowTotalHis2023 ? 'checked' : ''}> TOTAL HIS 2023
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b; font-weight:bold;">
-                        <input type="checkbox" onchange="toggleDashboardTotalHis2024()" ${dashboardShowTotalHis2024 ? 'checked' : ''}> TOTAL HIS 2024
-                    </label>
-                    <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; cursor:pointer; color:#64748b; font-weight:bold;">
-                        <input type="checkbox" onchange="toggleDashboardTotalHis2025()" ${dashboardShowTotalHis2025 ? 'checked' : ''}> TOTAL HIS 2025
-                    </label>
+                <div style="margin-top:10px; border-top:1px solid #e2e8f0; padding-top:10px;">
+                    <strong style="display:block; text-align:center; color:#475569; font-size:0.8rem;">Comparaciones históricas (manuales y archivadas)</strong>
+                    ${historicalYears.length ? historicalSeriesControlsHTML : '<p style="text-align:center; color:#64748b; font-size:0.8rem;">Archiva un año para agregarlo a estas comparaciones.</p>'}
                 </div>
             </div>
         `;
@@ -2651,9 +3080,9 @@ function renderReportCard(title, data, companyKey = null) {
     const tableHeader = isGeneral 
         ? `<thead><tr>
             <th>Mes</th>
-            <th style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Alumnos</th>
-            <th style="text-align:center; color:#64748b; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Meta</th>
-            <th style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">%</th>
+            <th style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Alumnos (incl. beca)</th>
+            <th style="text-align:center; color:#64748b; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Meta alumnos (Patroc. + Pagantes)</th>
+            <th style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">% avance (sin becas)</th>
             <th style="text-align:center; display:${dashboardShowHours ? 'table-cell' : 'none'};">Horas-Alumno</th>
             <th style="text-align:center; display:${dashboardShowNRC ? 'table-cell' : 'none'};">Cant. NRC</th>
             <th style="text-align:center; display:${dashboardShowPatrocinio ? 'table-cell' : 'none'};">Patrocinio</th>
@@ -2661,23 +3090,13 @@ function renderReportCard(title, data, companyKey = null) {
             <th style="text-align:center; display:${dashboardShowPago ? 'table-cell' : 'none'};">Pago</th>
             <th style="text-align:right; display:${dashboardShowIngresoPatrocinio ? 'table-cell' : 'none'};">Ing. Patrocinio</th>
             <th style="text-align:right; display:${dashboardShowIngresoPago ? 'table-cell' : 'none'};">Ing. Pago</th>
-            <th style="text-align:right; display:${dashboardShowIng2021 ? 'table-cell' : 'none'};">ING 2021</th>
-            <th style="text-align:right; display:${dashboardShowIng2022 ? 'table-cell' : 'none'};">ING 2022</th>
-            <th style="text-align:right; display:${dashboardShowIng2023 ? 'table-cell' : 'none'};">ING 2023</th>
-            <th style="text-align:right; display:${dashboardShowIng2024 ? 'table-cell' : 'none'};">ING 2024</th>
-            <th style="text-align:right; display:${dashboardShowIng2025 ? 'table-cell' : 'none'};">ING 2025</th>
-            <th style="text-align:right; display:${dashboardShowIngPatrocinio2021 ? 'table-cell' : 'none'};">ING PATR. 2021</th>
-            <th style="text-align:right; display:${dashboardShowIngPatrocinio2022 ? 'table-cell' : 'none'};">ING PATR. 2022</th>
-            <th style="text-align:right; display:${dashboardShowIngPatrocinio2023 ? 'table-cell' : 'none'};">ING PATR. 2023</th>
-            <th style="text-align:right; display:${dashboardShowIngPatrocinio2024 ? 'table-cell' : 'none'};">ING PATR. 2024</th>
-            <th style="text-align:right; display:${dashboardShowIngPatrocinio2025 ? 'table-cell' : 'none'};">ING PATR. 2025</th>
-            <th style="text-align:right; display:${dashboardShowTotalHis2021 ? 'table-cell' : 'none'};">TOTAL HIS 2021</th>
-            <th style="text-align:right; display:${dashboardShowTotalHis2022 ? 'table-cell' : 'none'};">TOTAL HIS 2022</th>
-            <th style="text-align:right; display:${dashboardShowTotalHis2023 ? 'table-cell' : 'none'};">TOTAL HIS 2023</th>
-            <th style="text-align:right; display:${dashboardShowTotalHis2024 ? 'table-cell' : 'none'};">TOTAL HIS 2024</th>
-            <th style="text-align:right; display:${dashboardShowTotalHis2025 ? 'table-cell' : 'none'};">TOTAL HIS 2025</th>
+            ${historicalIncomeData.map(history => `
+                <th style="text-align:right; display:${dashboardHistoricalSeriesVisibility.pago.has(history.year) ? 'table-cell' : 'none'};">ING PAG. ${history.year}</th>
+                <th style="text-align:right; display:${dashboardHistoricalSeriesVisibility.patrocinio.has(history.year) ? 'table-cell' : 'none'};">ING PATROCINIO ${history.year}</th>
+                <th style="text-align:right; display:${dashboardHistoricalSeriesVisibility.total.has(history.year) ? 'table-cell' : 'none'};">TOTAL HIS ${history.year}</th>
+            `).join('')}
             <th style="text-align:right;">Ingresos</th>
-            <th style="text-align:right; color:#64748b; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Meta</th>
+            <th style="text-align:right; color:#64748b; display:${dashboardHideGoals ? 'none' : 'table-cell'};">Meta ingresos (Patroc. + Pagantes)</th>
             <th style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">%</th>
           </tr></thead>`
         : `<thead><tr><th>Mes</th><th style="text-align:center;"># Alumnos</th><th style="text-align:right;">Ingresos</th></tr></thead>`;
@@ -2689,14 +3108,23 @@ function renderReportCard(title, data, companyKey = null) {
     const tableRows = monthsToDisplay.map(monthKey => {
         const monthData = displayData[monthKey];
         if (isGeneral) {
-            const meta = METAS_MENSUALES[monthKey] || { students: 0, income: 0 };
-            const pAlumnos = meta.students > 0 ? (monthData.students / meta.students) : 0;
+            const meta = monthlyGoals[monthKey];
+            const studentsForGoals = monthData.patrocinio + monthData.pago;
+            const pAlumnos = meta.students > 0 ? (studentsForGoals / meta.students) : 0;
             const pIngresos = meta.income > 0 ? (monthData.income / meta.income) : 0;
+            const pStudentsPatrocinio = meta.studentsPatrocinio > 0 ? monthData.patrocinio / meta.studentsPatrocinio : 0;
+            const pStudentsPagantes = meta.studentsPagantes > 0 ? monthData.pago / meta.studentsPagantes : 0;
+            const pIncomePatrocinio = meta.incomePatrocinio > 0 ? monthData.ingresoPatrocinio / meta.incomePatrocinio : 0;
+            const pIncomePagantes = meta.incomePagantes > 0 ? monthData.ingresoPago / meta.incomePagantes : 0;
             return `
                 <tr>
                     <td>${MESES[monthKey]}</td>
                     <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">${monthData.students}</td>
-                    <td style="text-align:center; color:#64748b; font-size:0.75rem; display:${dashboardHideGoals ? 'none' : 'table-cell'};">${meta.students}</td>
+                    <td style="text-align:center; color:#64748b; font-size:0.75rem; display:${dashboardHideGoals ? 'none' : 'table-cell'};">
+                        <strong>${meta.students}</strong>
+                        <small style="display:block;">Patroc. ${monthData.patrocinio}/${meta.studentsPatrocinio} (${percentFormatter.format(pStudentsPatrocinio)})</small>
+                        <small style="display:block;">Pagantes ${monthData.pago}/${meta.studentsPagantes} (${percentFormatter.format(pStudentsPagantes)})</small>
+                    </td>
                     <td style="text-align:center; font-weight:bold; color:${pAlumnos >= 1 ? '#10b981' : '#f59e0b'}; display:${dashboardHideGoals ? 'none' : 'table-cell'};">${percentFormatter.format(pAlumnos)}</td>
                     <td style="text-align:center; display:${dashboardShowHours ? 'table-cell' : 'none'};">${monthData.hours.toLocaleString()}</td>
                     <td style="text-align:center; display:${dashboardShowNRC ? 'table-cell' : 'none'};">${monthData.nrcCount}</td>
@@ -2705,23 +3133,17 @@ function renderReportCard(title, data, companyKey = null) {
                     <td style="text-align:center; display:${dashboardShowPago ? 'table-cell' : 'none'};">${monthData.pago}</td>
                     <td style="text-align:right; display:${dashboardShowIngresoPatrocinio ? 'table-cell' : 'none'};">${currencyFormatter.format(monthData.ingresoPatrocinio)}</td>
                     <td style="text-align:right; display:${dashboardShowIngresoPago ? 'table-cell' : 'none'};">${currencyFormatter.format(monthData.ingresoPago)}</td>
-                    <td style="text-align:right; display:${dashboardShowIng2021 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS["2021"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIng2022 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS["2022"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIng2023 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS["2023"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIng2024 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS["2024"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIng2025 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS["2025"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIngPatrocinio2021 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS_PATROCINIO["2021"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIngPatrocinio2022 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS_PATROCINIO["2022"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIngPatrocinio2023 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS_PATROCINIO["2023"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIngPatrocinio2024 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS_PATROCINIO["2024"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowIngPatrocinio2025 ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(HISTORICO_INGRESOS_PATROCINIO["2025"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowTotalHis2021 ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(HISTORICO_INGRESOS["2021"][monthKey] + HISTORICO_INGRESOS_PATROCINIO["2021"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowTotalHis2022 ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(HISTORICO_INGRESOS["2022"][monthKey] + HISTORICO_INGRESOS_PATROCINIO["2022"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowTotalHis2023 ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(HISTORICO_INGRESOS["2023"][monthKey] + HISTORICO_INGRESOS_PATROCINIO["2023"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowTotalHis2024 ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(HISTORICO_INGRESOS["2024"][monthKey] + HISTORICO_INGRESOS_PATROCINIO["2024"][monthKey])}</td>
-                    <td style="text-align:right; display:${dashboardShowTotalHis2025 ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(HISTORICO_INGRESOS["2025"][monthKey] + HISTORICO_INGRESOS_PATROCINIO["2025"][monthKey])}</td>
+                    ${historicalIncomeData.map(history => `
+                        <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.pago.has(history.year) ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(history.pago[monthKey])}</td>
+                        <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.patrocinio.has(history.year) ? 'table-cell' : 'none'}; color:#64748b;">${currencyFormatter.format(history.patrocinio[monthKey])}</td>
+                        <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.total.has(history.year) ? 'table-cell' : 'none'}; color:#475569; font-weight:bold;">${currencyFormatter.format(history.total[monthKey])}</td>
+                    `).join('')}
                     <td style="text-align:right;">${currencyFormatter.format(monthData.income)}</td>
-                    <td style="text-align:right; color:#64748b; font-size:0.75rem; display:${dashboardHideGoals ? 'none' : 'table-cell'};">${currencyFormatter.format(meta.income)}</td>
+                    <td style="text-align:right; color:#64748b; font-size:0.75rem; display:${dashboardHideGoals ? 'none' : 'table-cell'};">
+                        <strong>${currencyFormatter.format(meta.income)}</strong>
+                        <small style="display:block;">Patroc. ${currencyFormatter.format(monthData.ingresoPatrocinio)}/${currencyFormatter.format(meta.incomePatrocinio)} (${percentFormatter.format(pIncomePatrocinio)})</small>
+                        <small style="display:block;">Pagantes ${currencyFormatter.format(monthData.ingresoPago)}/${currencyFormatter.format(meta.incomePagantes)} (${percentFormatter.format(pIncomePagantes)})</small>
+                    </td>
                     <td style="text-align:center; font-weight:bold; color:${pIngresos >= 1 ? '#10b981' : '#f59e0b'}; display:${dashboardHideGoals ? 'none' : 'table-cell'};">${percentFormatter.format(pIngresos)}</td>
                 </tr>
             `;
@@ -2738,30 +3160,24 @@ function renderReportCard(title, data, companyKey = null) {
 
     let footerHTML = '';
     if (isGeneral) {
-        const totalMetaStudents = Object.values(METAS_MENSUALES).reduce((a, b) => a + b.students, 0);
-        const totalMetaIncome = Object.values(METAS_MENSUALES).reduce((a, b) => a + b.income, 0);
-        const totalPAlumnos = totalMetaStudents > 0 ? displayData.total.students / totalMetaStudents : 0;
+        const totalMetaStudentsPatrocinio = monthsToDisplay.reduce((total, monthKey) => total + monthlyGoals[monthKey].studentsPatrocinio, 0);
+        const totalMetaStudentsPagantes = monthsToDisplay.reduce((total, monthKey) => total + monthlyGoals[monthKey].studentsPagantes, 0);
+        const totalMetaIncomePatrocinio = monthsToDisplay.reduce((total, monthKey) => total + monthlyGoals[monthKey].incomePatrocinio, 0);
+        const totalMetaIncomePagantes = monthsToDisplay.reduce((total, monthKey) => total + monthlyGoals[monthKey].incomePagantes, 0);
+        const totalMetaStudents = totalMetaStudentsPatrocinio + totalMetaStudentsPagantes;
+        const totalMetaIncome = totalMetaIncomePatrocinio + totalMetaIncomePagantes;
+        const totalActualStudentsForGoals = displayData.total.patrocinio + displayData.total.pago;
+        const totalPAlumnos = totalMetaStudents > 0 ? totalActualStudentsForGoals / totalMetaStudents : 0;
         const totalPIngresos = totalMetaIncome > 0 ? displayData.total.income / totalMetaIncome : 0;
-        
-        let sum2021 = 0, sum2022 = 0, sum2023 = 0, sum2024 = 0, sum2025 = 0;
-        let sumPatr2021 = 0, sumPatr2022 = 0, sumPatr2023 = 0, sumPatr2024 = 0, sumPatr2025 = 0;
-        monthsToDisplay.forEach(m => {
-            sum2021 += HISTORICO_INGRESOS["2021"][m];
-            sum2022 += HISTORICO_INGRESOS["2022"][m];
-            sum2023 += HISTORICO_INGRESOS["2023"][m];
-            sum2024 += HISTORICO_INGRESOS["2024"][m];
-            sum2025 += HISTORICO_INGRESOS["2025"][m];
-            sumPatr2021 += HISTORICO_INGRESOS_PATROCINIO["2021"][m];
-            sumPatr2022 += HISTORICO_INGRESOS_PATROCINIO["2022"][m];
-            sumPatr2023 += HISTORICO_INGRESOS_PATROCINIO["2023"][m];
-            sumPatr2024 += HISTORICO_INGRESOS_PATROCINIO["2024"][m];
-            sumPatr2025 += HISTORICO_INGRESOS_PATROCINIO["2025"][m];
-        });
 
         footerHTML = `<tfoot><tr>
             <td><strong>Total</strong></td>
             <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};"><strong>${displayData.total.students}</strong></td>
-            <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};"><strong>${totalMetaStudents}</strong></td>
+            <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};">
+                <strong>${totalMetaStudents}</strong>
+                <small style="display:block;">Patroc. ${displayData.total.patrocinio}/${totalMetaStudentsPatrocinio}</small>
+                <small style="display:block;">Pagantes ${displayData.total.pago}/${totalMetaStudentsPagantes}</small>
+            </td>
             <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};"><strong>${percentFormatter.format(totalPAlumnos)}</strong></td>
             <td style="text-align:center; display:${dashboardShowHours ? 'table-cell' : 'none'};"><strong>${displayData.total.hours.toLocaleString()}</strong></td>
             <td style="text-align:center; display:${dashboardShowNRC ? 'table-cell' : 'none'};"><strong>${displayData.total.nrcCount}</strong></td>
@@ -2770,23 +3186,22 @@ function renderReportCard(title, data, companyKey = null) {
             <td style="text-align:center; display:${dashboardShowPago ? 'table-cell' : 'none'};"><strong>${displayData.total.pago}</strong></td>
             <td style="text-align:right; display:${dashboardShowIngresoPatrocinio ? 'table-cell' : 'none'};"><strong>${currencyFormatter.format(displayData.total.ingresoPatrocinio)}</strong></td>
             <td style="text-align:right; display:${dashboardShowIngresoPago ? 'table-cell' : 'none'};"><strong>${currencyFormatter.format(displayData.total.ingresoPago)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIng2021 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sum2021)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIng2022 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sum2022)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIng2023 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sum2023)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIng2024 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sum2024)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIng2025 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sum2025)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIngPatrocinio2021 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sumPatr2021)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIngPatrocinio2022 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sumPatr2022)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIngPatrocinio2023 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sumPatr2023)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIngPatrocinio2024 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sumPatr2024)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowIngPatrocinio2025 ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sumPatr2025)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowTotalHis2021 ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(sum2021 + sumPatr2021)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowTotalHis2022 ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(sum2022 + sumPatr2022)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowTotalHis2023 ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(sum2023 + sumPatr2023)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowTotalHis2024 ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(sum2024 + sumPatr2024)}</strong></td>
-            <td style="text-align:right; display:${dashboardShowTotalHis2025 ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(sum2025 + sumPatr2025)}</strong></td>
+            ${historicalIncomeData.map(history => {
+                const paidTotal = monthsToDisplay.reduce((total, month) => total + history.pago[month], 0);
+                const sponsoredTotal = monthsToDisplay.reduce((total, month) => total + history.patrocinio[month], 0);
+                const allIncomeTotal = monthsToDisplay.reduce((total, month) => total + history.total[month], 0);
+                return `
+                    <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.pago.has(history.year) ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(paidTotal)}</strong></td>
+                    <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.patrocinio.has(history.year) ? 'table-cell' : 'none'}; color:#64748b;"><strong>${currencyFormatter.format(sponsoredTotal)}</strong></td>
+                    <td style="text-align:right; display:${dashboardHistoricalSeriesVisibility.total.has(history.year) ? 'table-cell' : 'none'}; color:#475569;"><strong>${currencyFormatter.format(allIncomeTotal)}</strong></td>
+                `;
+            }).join('')}
             <td style="text-align:right;"><strong>${currencyFormatter.format(displayData.total.income)}</strong></td>
-            <td style="text-align:right; display:${dashboardHideGoals ? 'none' : 'table-cell'};"><strong>${currencyFormatter.format(totalMetaIncome)}</strong></td>
+            <td style="text-align:right; display:${dashboardHideGoals ? 'none' : 'table-cell'};">
+                <strong>${currencyFormatter.format(totalMetaIncome)}</strong>
+                <small style="display:block;">Patroc. ${currencyFormatter.format(displayData.total.ingresoPatrocinio)}/${currencyFormatter.format(totalMetaIncomePatrocinio)}</small>
+                <small style="display:block;">Pagantes ${currencyFormatter.format(displayData.total.ingresoPago)}/${currencyFormatter.format(totalMetaIncomePagantes)}</small>
+            </td>
             <td style="text-align:center; display:${dashboardHideGoals ? 'none' : 'table-cell'};"><strong>${percentFormatter.format(totalPIngresos)}</strong></td>
         </tr></tfoot>`;
     } else {
@@ -3242,6 +3657,16 @@ function loadAdminTable() {
                             <button class="action-button" onclick="actualizarCascadaDesdeModulo('${m.id}', '${progName}')" title="Actualizar fechas en cascada desde este módulo" style="background:#10b981; color:white; margin-right:5px;">⬇️ Cascada</button>
 
                             <button class="action-button" onclick="actualizarHorarioCascada('${m.id}', '${progName}')" title="Copiar horario, días y modalidad a módulos siguientes" style="background:#8b5cf6; color:white; margin-right:5px;">🕐 Horario</button>
+
+                            <button class="action-button" onclick="actualizarCampoModuloCascada('${m.id}', 'Docente')" title="Copiar los docentes a este módulo y los siguientes" style="background:#0f766e; color:white; margin-right:5px;">👤 Docentes</button>
+
+                            <button class="action-button" onclick="actualizarCampoModuloCascada('${m.id}', 'NRC Semilla')" title="Copiar NRC Semilla a este módulo y los siguientes" style="background:#d97706; color:white; margin-right:5px;">🌱 Semilla</button>
+
+                            <button class="action-button" onclick="actualizarCampoModuloCascada('${m.id}', 'NRC')" title="Copiar el mismo NRC a este módulo y los siguientes" style="background:#2563eb; color:white; margin-right:5px;">🔢 NRC</button>
+
+                            <button class="action-button" onclick="actualizarCampoModuloCascada('${m.id}', '#Participantes Objetivo')" title="Copiar participantes objetivo a este módulo y los siguientes" style="background:#0891b2; color:white; margin-right:5px;">👥 Objetivo</button>
+
+                            <button class="action-button" onclick="inicializarParticipantesCascada('${m.id}')" title="Poner a 0 los campos de participantes de este módulo y los siguientes" style="background:#dc2626; color:white; margin-right:5px;">0 Part.</button>
 
                             <button class="action-button" onclick="cloneRecord('${m.id}')" title="Clonar Módulo">📋</button>
 
