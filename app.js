@@ -978,6 +978,8 @@ if (btnExportPublicExcel) {
             "Fecha de Inicio": d["Fecha de inicio"] || "",
             "Programa": d["PROGRAMA"] || "CURSO INDEP.",
             "Módulo / Curso": d["MODULO-CURSO"] || d["PROGRAMA"] || "",
+            "MAT-CUR": d["MAT-CUR"] || "",
+            "NRC Semilla": d["NRC Semilla"] || "",
             "Docente": d["Docente"] || "",
             "Duración (hrs)": d["Duracion"] || d["Duración"] || 0,
             "PRECIO SINFO": d["Precio Sinfo"] || 0,
