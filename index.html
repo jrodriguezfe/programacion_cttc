@@ -148,6 +148,10 @@
                         <label style="display: block; font-size: 10px; font-weight: bold; color: #64748b; margin-bottom: 4px;">NRC</label>
                         <input type="text" id="q_NRC" class="q-input" style="width: 100%; padding: 8px; border: 1px solid #e2e8f0; border-radius: 6px;">
                     </div>
+                    <div class="field-box" style="grid-column: span 2;">
+                        <label style="display: block; font-size: 10px; font-weight: bold; color: #64748b; margin-bottom: 4px;">NRC Semilla</label>
+                        <input type="text" id="q_NRC_Semilla" class="q-input" style="width: 100%; padding: 8px; border: 1px solid #e2e8f0; border-radius: 6px;">
+                    </div>
                     <div class="field-box">
                         <label style="display: block; font-size: 10px; font-weight: bold; color: #64748b; margin-bottom: 4px;">P. PROGRAMA</label>
                         <input type="number" id="q_Part_Programa" class="q-input" style="width: 100%; padding: 8px; border: 1px solid #e2e8f0; border-radius: 6px;">
@@ -400,6 +404,29 @@
                 <div style="display: flex; gap: 10px;">
                     <button id="btnCopyNrcModal" class="btn-save" style="flex: 1;">Copiar Todo</button>
                     <button id="btnCloseNrcModal" class="btn-secondary" style="flex: 1; background: #64748b; color: white; border: none;">Cerrar</button>
+                </div>
+            </div>
+        </div>
+
+        <div id="courseEmailModal" class="modal hidden">
+            <div class="modal-content shadow" style="width: 90%; max-width: 900px; max-height: 90vh; overflow-y: auto; padding: 2rem; border-radius: 15px; background: #fff;">
+                <header style="text-align: center; margin-bottom: 1.5rem;">
+                    <h3 style="color: #0054a6; margin: 0; font-size: 1.2rem;">Correo de bienvenida al curso</h3>
+                    <p style="color: #64748b; font-size: 0.85rem;">Revisa el asunto y el mensaje. Puedes copiarlos o abrirlos en tu aplicación de correo.</p>
+                </header>
+                <label for="courseEmailSubject" style="display: block; font-weight: bold; color: #334155; margin-bottom: 6px;">Asunto</label>
+                <input id="courseEmailSubject" type="text" readonly style="width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 14px;">
+                <label for="courseEmailBody" style="display: block; font-weight: bold; color: #334155; margin-bottom: 6px;">Contenido</label>
+                <textarea id="courseEmailBody" readonly style="width: 100%; height: 35vh; box-sizing: border-box; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; resize: vertical; background: #f8fafc; color: #1e293b; line-height: 1.5; margin-bottom: 14px;"></textarea>
+                <section style="margin-bottom: 14px;">
+                    <label for="courseWhatsAppSummary" style="display: block; font-weight: bold; color: #334155; margin-bottom: 6px;">Resumen para WhatsApp</label>
+                    <textarea id="courseWhatsAppSummary" readonly style="width: 100%; height: 25vh; box-sizing: border-box; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; resize: vertical; background: #f8fafc; color: #1e293b; line-height: 1.5;"></textarea>
+                </section>
+                <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                    <button id="btnCopyCourseEmail" class="btn-save" style="flex: 1;">Copiar asunto y contenido</button>
+                    <button id="btnCopyWhatsAppSummary" class="btn-primary" style="flex: 1;">Copiar resumen para WhatsApp</button>
+                    <button id="btnOpenCourseEmail" class="btn-primary" style="flex: 1;">Abrir aplicación de correo</button>
+                    <button id="btnCloseCourseEmail" class="btn-secondary" style="flex: 1; background: #64748b; color: white; border: none;">Cerrar</button>
                 </div>
             </div>
         </div>

@@ -547,7 +547,7 @@ function createDataRow(d, customClass = '') {
         <td style="font-size:10px;">${d.Horario || '--'}</td>
         <td>
             ${d.NRC || '--'}
-            ${userLogged ? `<br><button class="btn-nrc-info" onclick="event.stopPropagation(); window.showNrcDetails('${d.id}')">DATOS NRC</button>` : ''}
+            ${userLogged ? `<br><button class="btn-nrc-info" onclick="event.stopPropagation(); window.showNrcDetails('${d.id}')">DATOS NRC</button> <button class="btn-nrc-info" onclick="event.stopPropagation(); window.createCourseEmail('${d.id}')">CORREO</button>` : ''}
         </td>
         <td style="text-align:center;">${d["#Participantes Objetivo"] || 0}</td>
         <td style="text-align:center;">${d["#Participantes Real Total"] || 0}</td>
@@ -574,6 +574,7 @@ window.showNrcDetails = (id) => {
     }
 
     const msg = `📋 DATOS TÉCNICOS NRC\n\n` +
+                `• NRC: ${d.NRC || '---'}\n` +
                 `• NRC SEMILLA: ${d["NRC Semilla"] || '---'}\n` +
                 `• PRECIO SINFO: S/ ${d["Precio Sinfo"] || '0'}\n` +
                 `• HORARIO: ${d.Horario || '---'}\n` +
@@ -589,6 +590,125 @@ window.showNrcDetails = (id) => {
         textArea.value = msg;
         modal.classList.remove('hidden');
     }
+};
+
+window.createCourseEmail = (id) => {
+    const d = lastSnapshotData.find(item => item.id === id);
+    if (!d) return;
+
+    const whatsappStorageKey = `cttc-course-whatsapp:${id}`;
+    let whatsappLink = '';
+    try {
+        whatsappLink = window.localStorage.getItem(whatsappStorageKey) || '';
+    } catch (error) {
+        console.error('No se pudo leer el link de WhatsApp guardado:', error);
+    }
+
+    if (!whatsappLink) {
+        const enteredLink = window.prompt('Ingrese el link del grupo de WhatsApp:');
+        if (enteredLink === null) return;
+        whatsappLink = enteredLink.trim();
+        if (!whatsappLink) {
+            alert('Debe ingresar el link del grupo de WhatsApp.');
+            return;
+        }
+
+        try {
+            window.localStorage.setItem(whatsappStorageKey, whatsappLink);
+        } catch (error) {
+            console.error('No se pudo guardar el link de WhatsApp en este navegador:', error);
+            alert('No se pudo recordar el link en este navegador. Se usará para este correo, pero podría solicitarse nuevamente.');
+        }
+    }
+
+    const courseName = d["MODULO-CURSO"] || d["PROGRAMA"] || 'Curso';
+    const nrc = d.NRC || '---';
+    const courseDates = `${d["Fecha de inicio"] || '---'} / ${d["Fecha de fin"] || '---'}`;
+    const courseDuration = d.Duracion || d["Duración"] || '---';
+    const courseModality = d["MODALIDAD MÓDULO"] || d["MODALIDAD PROGRAMA"] || '---';
+    const teachers = d.Docente || '---';
+    const subject = `SENATI_CTTC | Recordatorio de inicio: ${courseName} NRC ${nrc}`;
+    const body = `¡Hola! 👋
+
+Recibe una cordial bienvenida al curso ${courseName} NRC ${nrc}📚✨ que el Centro Tecnológico de Textiles y Confecciones de SENATI imparte en la plataforma Blackboard.
+
+FECHA DE INICIO / FIN: ${d["Fecha de inicio"] || '---'} / ${d["Fecha de fin"] || '---'}
+HORARIO: ${d.Horario || '---'}
+MODALIDAD: ${d["MODALIDAD MÓDULO"] || d["MODALIDAD PROGRAMA"] || '---'}
+DOCENTES: ${d.Docente || '---'}
+
+Agradecemos la confianza y compromiso de todos los que integramos este proyecto educativo y esperamos con optimismo cumplir con nuevos objetivos y metas orientadas hacia una capacitación íntegra, generando aprendizajes significativos y reflexivos. 🎓💡
+
+Para poder ingresar a sus clases sincrónicas debe revisar lo siguiente:
+
+1. 📧 Bandeja de entrada: Revisar su bandeja de correo electrónico. Si su matrícula se ha procesado con éxito y su correo electrónico es correcto, debe haberle llegado un mensaje desde NOTIFICACIÓN con el tema: Bienvenido a SENATI 202600. En este mensaje se detallan todas sus credenciales de acceso (correo del alumno, ID, contraseñas) y tutoriales. También revisar su spam. 📥
+
+Si no le ha llegado este correo de bienvenida con sus credenciales, puede registrar su incidencia en este formulario:
+https://forms.gle/BFQhNAkH2rFSc6fk6
+
+Asegúrese de que el correo electrónico de contacto sea su correo personal, esté habilitado para recibir mensajes y tenga suficiente espacio disponible. Este será el medio para enviar comunicaciones oficiales. Si es alumno continuador, el curso debe ser visible en Blackboard 2 días antes del inicio programado. 🗓️
+
+2. 📱 WhatsApp: Agregarse a este grupo de WhatsApp para recibir notificaciones (importante):
+${whatsappLink}
+
+3. 🎥 Inducción: Revisar la inducción de 15 minutos para gestionar su acceso a las clases de SENATI (muy importante para alumnos nuevos):
+https://drive.google.com/drive/folders/1Jx3vVjQuWmC1welRy3WualcnzWSCOSs1?usp=drive_link
+⏳
+
+4. 📖 Tutorial: Revisar el siguiente tutorial básico:
+https://drive.google.com/file/d/1eRxYWsSLDCgSqpvUOVQcfu2-E6N_phEV/view?usp=sharing
+
+📝 CALIFICACIÓN FINAL: Foro/Participación + Examen final (ambos ubicados en la plataforma Blackboard). 📊 Se considera asistencia y participación según lo indique el docente. 🙋‍♂️🙋‍♀️
+
+⚠️ IMPORTANTE:
+
+1. 🎥 Grabaciones: Las grabaciones solo están disponibles en el chat de Teams para visualizar hasta 02 días después de la finalización del curso. ⏱️
+
+2. ❌ Inasistencias: Los alumnos que excedan el veinte por ciento (20%) de inasistencias quedarán automáticamente desaprobados. Las justificaciones por falta o tardanza deben ser dirigidas al docente (vía correo electrónico institucional) con copia al personal administrativo:
+programas-cttc@senati.edu.pe ✉️
+
+3. ⏰ Entregas y plazos: Considerar que la fecha límite de entrega de trabajos, tareas y/o examen final lo informará el docente. Solo se tiene 24 horas después de esa fecha límite para presentar justificaciones y así poder enviar sus tareas, trabajo y/o examen final; después de ese tiempo cualquier tipo de justificación no será atendida. ⏳
+
+4. 📜 Encuesta y Certificados: La encuesta y los certificados del curso se emiten de forma virtual mediante la plataforma SINFO bajo el siguiente procedimiento:
+https://drive.google.com/file/d/1aLk3qaGQrjFE6_njUtB_7TgwAc7vYtxv/view?usp=drive_link
+(Para acceder al certificado, debe estar validado su correo y celular en SINFO). ✅
+
+Reciba un cordial saludo.`;
+
+    const whatsappSummary = `👗 ¡Bienvenido al curso ${courseName} (NRC ${nrc})! 📚✨
+Iniciamos en Blackboard con el CTTC de SENATI 🎓. Toma en cuenta lo esencial:
+
+📅 Fechas: ${courseDates}
+⏱️ Duración: ${courseDuration}${courseDuration === '---' ? '' : ' horas'}
+💻 Modalidad: ${courseModality}
+👩‍🏫 Docentes: ${teachers}
+
+📧 Accesos: Revisa tu correo (y spam) con el asunto "Bienvenido a SENATI 202600". Si no llegó, repórtalo aquí: https://forms.gle/BFQhNAkH2rFSc6fk6
+📱 WhatsApp: Únete al grupo oficial 👉 ${whatsappLink}
+🎥 Guías: Mira la inducción de 15 min (https://drive.google.com/drive/folders/1Jx3vVjQuWmC1welRy3WualcnzWSCOSs1?usp=drive_link) y el tutorial (https://drive.google.com/file/d/1eRxYWsSLDCgSqpvUOVQcfu2-E6N_phEV/view?usp=sharing).
+
+📌 Claves del curso:
+📝 Nota final: Foro/Participación + Examen final en Blackboard.
+❌ Asistencia: Más del 20 % de faltas desaprueba (justifica al docente con copia a programas-cttc@senati.edu.pe).
+⏱️ Grabaciones: Disponibles en Teams solo 2 días tras acabar el curso.
+⏳ Plazos: Máximo 24 h después de la fecha límite para justificar entregas.
+📜 Certificado: Valida tu correo y celular en SINFO para la encuesta y descarga 👉 https://drive.google.com/file/d/1aLk3qaGQrjFE6_njUtB_7TgwAc7vYtxv/view?usp=drive_link
+
+¡Éxitos en clases! 🚀🧵 #SENATI #CTTCSENATI`;
+
+    const modal = document.getElementById('courseEmailModal');
+    const subjectInput = document.getElementById('courseEmailSubject');
+    const bodyTextArea = document.getElementById('courseEmailBody');
+    const summaryTextArea = document.getElementById('courseWhatsAppSummary');
+    if (!modal || !subjectInput || !bodyTextArea || !summaryTextArea) {
+        alert('No se pudo mostrar el correo generado.');
+        return;
+    }
+
+    subjectInput.value = subject;
+    bodyTextArea.value = body;
+    summaryTextArea.value = whatsappSummary;
+    modal.classList.remove('hidden');
 };
 
 // --- GESTIÓN DE FILTROS ---
@@ -686,6 +806,8 @@ function openQuickEdit(id, data) {
     // Cargar NRC
     const nrcInput = document.getElementById('q_NRC');
     if (nrcInput) nrcInput.value = data.NRC || "";
+    const nrcSemillaInput = document.getElementById('q_NRC_Semilla');
+    if (nrcSemillaInput) nrcSemillaInput.value = data["NRC Semilla"] || "";
 
     let sumaActual = 0;
     CAMPOS_MODAL.forEach(campo => {
@@ -851,6 +973,8 @@ if (btnSaveQuick) {
         // Capturar NRC
         const nrcInput = document.getElementById('q_NRC');
         if (nrcInput) updates["NRC"] = nrcInput.value;
+        const nrcSemillaInput = document.getElementById('q_NRC_Semilla');
+        if (nrcSemillaInput) updates["NRC Semilla"] = nrcSemillaInput.value;
 
         // Itera sobre cada campo para capturar el valor numérico
         CAMPOS_MODAL.forEach(campo => {
@@ -958,6 +1082,42 @@ document.getElementById('btnCopyNrcModal').onclick = () => {
     navigator.clipboard.writeText(textArea.value).then(() => {
         alert("✅ ¡Información completa copiada al portapapeles!");
     });
+};
+
+const courseEmailModal = document.getElementById('courseEmailModal');
+const closeCourseEmailModal = () => courseEmailModal.classList.add('hidden');
+document.getElementById('btnCloseCourseEmail').onclick = closeCourseEmailModal;
+courseEmailModal.onclick = (event) => {
+    if (event.target === courseEmailModal) closeCourseEmailModal();
+};
+
+document.getElementById('btnCopyCourseEmail').onclick = async () => {
+    const subject = document.getElementById('courseEmailSubject').value;
+    const body = document.getElementById('courseEmailBody').value;
+    try {
+        await navigator.clipboard.writeText(`Asunto: ${subject}\n\n${body}`);
+        alert('✅ Asunto y contenido copiados al portapapeles.');
+    } catch (error) {
+        console.error('Error al copiar el correo:', error);
+        alert('No se pudo copiar automáticamente. Puede seleccionar y copiar el asunto y el contenido desde esta ventana.');
+    }
+};
+
+document.getElementById('btnOpenCourseEmail').onclick = () => {
+    const subject = document.getElementById('courseEmailSubject').value;
+    const body = document.getElementById('courseEmailBody').value;
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+};
+
+document.getElementById('btnCopyWhatsAppSummary').onclick = async () => {
+    const summary = document.getElementById('courseWhatsAppSummary').value;
+    try {
+        await navigator.clipboard.writeText(summary);
+        alert('✅ Resumen copiado. Ya puedes pegarlo en el grupo de WhatsApp.');
+    } catch (error) {
+        console.error('Error al copiar el resumen para WhatsApp:', error);
+        alert('No se pudo copiar automáticamente. Selecciona y copia el resumen desde esta ventana.');
+    }
 };
 
 // --- EVENTO PARA EXPORTAR VISTA PÚBLICA A EXCEL ---
