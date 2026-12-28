@@ -1137,6 +1137,7 @@ if (btnExportPublicExcel) {
         const dataToExport = currentFilteredData.map(d => ({
             "Fecha de Inicio": d["Fecha de inicio"] || "",
             "Programa": d["PROGRAMA"] || "CURSO INDEP.",
+            "EMPRESA": d["EMPRESA"] || "",
             "Módulo / Curso": d["MODULO-CURSO"] || d["PROGRAMA"] || "",
             "MAT-CUR": d["MAT-CUR"] || "",
             "NRC Semilla": d["NRC Semilla"] || "",

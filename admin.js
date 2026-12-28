@@ -2903,24 +2903,34 @@ window.downloadNRCTableExcel = () => {
         const pago = (parseInt(d['Part_Pago_Programa']) || 0) + (parseInt(d['Part_Pago_Curso']) || 0);
         const patrocinio = totalPart - beca - pago;
         const costo = parseFloat(d['Precio Sinfo'] || 0);
+        const price20desc = parseFloat(d['Precio Sinfo - 20% Desc.'] || costo * 0.8);
+        const price25desc = parseFloat(d['Precio Sinfo - 25% Desc.'] || costo * 0.75);
+        const getPagoPrice = option => option === '20_desc' ? price20desc : option === '25_desc' ? price25desc : costo;
+        const pagoPrograma = parseInt(d['Part_Pago_Programa'] || 0);
+        const pagoCurso = parseInt(d['Part_Pago_Curso'] || 0);
+        const ingresoPagante = pagoPrograma * getPagoPrice(d['Part_Pago_Programa_Price_Option'] || 'sinfo')
+            + pagoCurso * getPagoPrice(d['Part_Pago_Curso_Price_Option'] || 'sinfo');
         const duracion = parseInt(d['Duracion'] || d['Duración'] || 0);
 
-        let effTotalPart = totalPart, effBeca = beca, effPago = pago, effPatrocinio = patrocinio, effIngreso = patrocinio * costo, effHoras = totalPart * duracion;
+        let effTotalPart = totalPart, effBeca = beca, effPago = pago, effPatrocinio = patrocinio, effIngreso = patrocinio * costo, effIngresoPagante = ingresoPagante, effHoras = totalPart * duracion;
 
         if (dashboardGeneralMode === 'adjusted') {
             const state = dashboardCardState[d.EMPRESA || "Sin Empresa"];
             if (state) {
                 if (state.noSumStudents || state.noSumNRC) {
                     effTotalPart = 0; effBeca = 0; effPago = 0; effPatrocinio = 0; effHoras = 0;
+                    effIngresoPagante = 0;
                 }
                 if (state.incomeDeduction > 0) {
                     effIngreso *= (100 - state.incomeDeduction) / 100;
+                    effIngresoPagante *= (100 - state.incomeDeduction) / 100;
                 }
             }
         }
 
         return {
             "NRC": d.NRC || '--',
+            "EMPRESA": d.EMPRESA || "Sin Empresa",
             "Módulo / Curso": d['MODULO-CURSO'] || d['PROGRAMA'] || '--',
             "Inicio": d['Fecha de inicio'] || '--',
             "Duración": duracion,
@@ -2931,7 +2941,8 @@ window.downloadNRCTableExcel = () => {
             "Pago": effPago,
             "Patrocinio": effPatrocinio,
             "Ingreso": effIngreso,
-            "Horas Transf.": effHoras
+            "Horas Transf.": effHoras,
+            "Ingreso pagante": effIngresoPagante
         };
     });
 
