@@ -625,6 +625,7 @@ window.createCourseEmail = (id) => {
     const nrc = d.NRC || '---';
     const courseDates = `${d["Fecha de inicio"] || '---'} / ${d["Fecha de fin"] || '---'}`;
     const courseDuration = d.Duracion || d["Duración"] || '---';
+    const courseSchedule = d.Horario || '---';
     const courseModality = d["MODALIDAD MÓDULO"] || d["MODALIDAD PROGRAMA"] || '---';
     const teachers = d.Docente || '---';
     const subject = `SENATI_CTTC | Recordatorio de inicio: ${courseName} NRC ${nrc}`;
@@ -680,6 +681,7 @@ Iniciamos en Blackboard con el CTTC de SENATI 🎓. Toma en cuenta lo esencial:
 
 📅 Fechas: ${courseDates}
 ⏱️ Duración: ${courseDuration}${courseDuration === '---' ? '' : ' horas'}
+🕒 Horario: ${courseSchedule}
 💻 Modalidad: ${courseModality}
 👩‍🏫 Docentes: ${teachers}
 
